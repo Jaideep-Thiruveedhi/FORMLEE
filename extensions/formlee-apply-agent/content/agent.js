@@ -13,6 +13,7 @@
  */
 
 const AgentCore = globalThis.AgentCore || globalThis.FormleeAgentCore || globalThis.RankoraAgentCore || null
+const FieldLabels = globalThis.FormleeFieldLabels || null
 
 const UNSAFE_PATTERNS = [
   /password/i,
@@ -38,6 +39,8 @@ const UNSAFE_PATTERNS = [
   /\bi\s+agree\b/i,
   /\bconsent\b/i,
   /\bapplication\s*(no|number)\b/i,
+  /\bfinal\s+(?:submit|submission)\b/i,
+  /\bsubmit\s+(?:application|form)\b/i,
 ]
 
 const SKIP_INPUT_TYPES = new Set(['hidden', 'submit', 'reset', 'button', 'image'])
@@ -97,6 +100,10 @@ function isUnsafeDescriptor(parts) {
 /* ------------------------------------------------------------------ */
 
 function labelForControl(control) {
+  const resolved = FieldLabels && typeof FieldLabels.resolveLabel === 'function'
+    ? FieldLabels.resolveLabel(control, document)
+    : ''
+  if (resolved) return resolved
   if (control.id) {
     const explicit = document.querySelector('label[for="' + cssEscape(control.id) + '"]')
     if (explicit) return untrustedText(explicit.textContent)
@@ -144,15 +151,7 @@ function labelForRadioGroup(radios) {
   const legend = fieldset ? fieldset.querySelector('legend') : null
   if (legend) return untrustedText(legend.textContent)
 
-  // last resort: the closest preceding sibling text of an enclosing container
-  let node = first.parentElement
-  while (node && node !== document.body) {
-    const sibling = node.previousElementSibling
-    const text = sibling ? untrustedText(sibling.textContent) : ''
-    if (text && text.length <= 160) return text
-    node = node.parentElement
-  }
-  return labelledTextForRadio(first)
+  return (FieldLabels && FieldLabels.resolveLabel(first, document)) || labelledTextForRadio(first)
 }
 
 /**
@@ -209,6 +208,24 @@ function groupLabelForControl(control) {
       sibling = sibling.previousElementSibling
     }
     node = node.parentElement
+  }
+
+  const table = control.closest('table')
+  const row = control.closest('tr')
+  if (table && row) {
+    const rows = Array.from(table.querySelectorAll('tr'))
+    const rowIndex = rows.indexOf(row)
+    for (let index = rowIndex - 1; index >= Math.max(0, rowIndex - 10); index -= 1) {
+      const cells = Array.from(rows[index].cells || rows[index].children || [])
+      const heading = cells.find(cell =>
+        (String(cell.tagName || '').toLowerCase() === 'th' || Number(cell.colSpan || 1) > 1 || cells.length === 1 || cell.querySelector('strong, b')) &&
+        !cell.querySelector('input, textarea, select, button')
+      )
+      const text = heading ? untrustedText(heading.textContent) : ''
+      if (text && text.length <= 160 && /personal|qualification|address|permanent|present|current|class\s*(10|12)|date\s*of\s*birth|\bdob\b/i.test(text)) {
+        return text
+      }
+    }
   }
 
   return ''
@@ -432,10 +449,14 @@ function fireInputAndChange(control) {
   control.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
+function dispatchControlEvents(control, entry) {
+  fireInputAndChange(control)
+  if (entry) entry.eventsDispatched = true
+}
+
 function setChecked(target, checked) {
   if (CHECKED_DESCRIPTOR && CHECKED_DESCRIPTOR.set) CHECKED_DESCRIPTOR.set.call(target, checked)
   else target.checked = checked
-  fireInputAndChange(target)
 }
 
 function pickOption(control, rawValue) {
@@ -512,6 +533,7 @@ function fillEntry(entry, rawValue) {
     const target = pickRadio(radios, rawValue)
     if (!target) return 'no-option'
     setChecked(target, true)
+    dispatchControlEvents(target, entry)
     return verifiedWrite('radio', true, target.checked) ? 'filled' : 'unverified'
   }
 
@@ -522,6 +544,7 @@ function fillEntry(entry, rawValue) {
   if (kind === 'checkbox') {
     if (rawValue !== true) return 'skipped'
     setChecked(control, true)
+    dispatchControlEvents(control, entry)
     return verifiedWrite('checkbox', true, control.checked) ? 'filled' : 'unverified'
   }
 
@@ -534,7 +557,7 @@ function fillEntry(entry, rawValue) {
     // Empty-valued options are common in legacy portals; selecting by index
     // makes the choice unambiguous and lets us read it back.
     if (control.value !== option.value) control.selectedIndex = option.index
-    fireInputAndChange(control)
+    dispatchControlEvents(control, entry)
     return control.selectedIndex === option.index ? 'filled' : 'unverified'
   }
 
@@ -544,7 +567,7 @@ function fillEntry(entry, rawValue) {
   if (kind === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(textValue)) return 'no-option'
   if (setter) setter.call(control, textValue)
   else control.value = textValue
-  fireInputAndChange(control)
+  dispatchControlEvents(control, entry)
   return verifiedWrite(kind, textValue, control.value) ? 'filled' : 'unverified'
 }
 
@@ -575,24 +598,53 @@ function applyFill(fills, expectedFingerprint) {
     if (!fill || typeof fill.index !== 'number') continue
     const entry = scanRegistry.find(candidate => candidate.descriptor.index === fill.index)
     if (!entry) {
-      results.push({ index: fill.index, status: 'stale' })
+      results.push({ index: fill.index, targetFound: false, status: 'stale', code: 'TARGET_NOT_FOUND' })
       continue
     }
     const valueOk = typeof fill.value === 'string' || fill.value === true
     if (!valueOk) {
-      results.push({ index: fill.index, status: 'no-saved-value' })
+      results.push({ index: fill.index, targetFound: true, status: 'no-saved-value', code: 'VALUE_MISSING' })
       continue
     }
     const status = fillEntry(entry, fill.value)
     results.push({
       index: fill.index,
+      targetFound: true,
       status,
+      ...(typeof entry.eventsDispatched === 'boolean' ? { eventsDispatched: entry.eventsDispatched } : {}),
+      ...(status === 'unverified' ? { code: 'DOM_VALUE_NOT_RETAINED' } : {}),
       // Kept inside the extension so a second DOM read can prove the value
       // stayed unchanged. This value is never sent to the server or model.
       ...(status === 'filled' ? { value: readEntryValue(entry).value } : {}),
     })
   }
   return { ok: true, results, fingerprint: page.fingerprint }
+}
+
+/**
+ * Read-only target lookup for diagnostics. It re-scans the current DOM and
+ * reports whether each reviewed control is still discoverable. It never reads
+ * a control value, writes a value, or dispatches events.
+ */
+function locateFields(items) {
+  const fresh = scanPage()
+  const page = fresh.page
+  const results = (Array.isArray(items) ? items : []).map(item => {
+    if (!item || typeof item.index !== 'number') return null
+    const entry = scanRegistry.find(candidate => candidate.descriptor.index === item.index)
+    if (!entry) {
+      return { index: item.index, canonical: item.canonical || null, targetFound: false, status: 'stale', code: 'TARGET_NOT_FOUND' }
+    }
+    const found = stillMatchesSnapshot(entry)
+    return {
+      index: item.index,
+      canonical: item.canonical || null,
+      targetFound: found,
+      status: found ? 'found' : 'stale',
+      ...(found ? {} : { code: 'TARGET_NOT_FOUND' }),
+    }
+  }).filter(Boolean)
+  return { ok: true, contentReceived: true, results, fingerprint: page.fingerprint }
 }
 
 function readEntryValue(entry) {
@@ -658,30 +710,43 @@ if (!window.__formleeApplyAgentLoaded && !window.__rankoraApplyAgentLoaded) {
   window.__formleeApplyAgentLoaded = true
   window.__rankoraApplyAgentLoaded = true
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (!message || typeof message.type !== 'string') return
+    if (!message || typeof message.type !== 'string') return false
     // Accept the historical message names so an older worker can still talk
     // to this content script while Chrome updates extension contexts.
-    if (message.type === 'FORMLEE_SCAN' || message.type === 'RANKORA_SCAN') {
-      sendResponse(scanPage())
-      return
-    }
-    if (message.type === 'FORMLEE_PAGE' || message.type === 'RANKORA_PAGE') {
-      const fresh = scanPage()
-      sendResponse({ ok: true, page: fresh.page })
-      return
-    }
-    if (message.type === 'FORMLEE_FILL' || message.type === 'RANKORA_FILL') {
-      sendResponse(
-        applyFill(
+    try {
+      if (message.type === 'FORMLEE_SCAN' || message.type === 'RANKORA_SCAN') {
+        sendResponse(scanPage())
+        return false
+      }
+      if (message.type === 'FORMLEE_PAGE' || message.type === 'RANKORA_PAGE') {
+        const fresh = scanPage()
+        sendResponse({ ok: true, page: fresh.page })
+        return false
+      }
+      if (message.type === 'FORMLEE_LOCATE' || message.type === 'RANKORA_LOCATE') {
+        sendResponse(locateFields(Array.isArray(message.items) ? message.items : []))
+        return false
+      }
+      if (message.type === 'FORMLEE_FILL' || message.type === 'RANKORA_FILL') {
+        const response = applyFill(
           Array.isArray(message.fills) ? message.fills : [],
           typeof message.expectedFingerprint === 'string' ? message.expectedFingerprint : null
         )
-      )
-      return
-    }
-    if (message.type === 'FORMLEE_VERIFY' || message.type === 'RANKORA_VERIFY') {
-      sendResponse(verifyFields(Array.isArray(message.approved) ? message.approved : []))
-      return
+        sendResponse({ ...response, contentReceived: true })
+        return false
+      }
+      if (message.type === 'FORMLEE_VERIFY' || message.type === 'RANKORA_VERIFY') {
+        sendResponse(verifyFields(Array.isArray(message.approved) ? message.approved : []))
+        return false
+      }
+      return false
+    } catch (error) {
+      sendResponse({
+        ok: false,
+        error: 'The page scanner could not complete this request. Reload the page and try again.',
+        code: 'CONTENT_SCRIPT_HANDLER_FAILED'
+      })
+      return false
     }
   })
 }

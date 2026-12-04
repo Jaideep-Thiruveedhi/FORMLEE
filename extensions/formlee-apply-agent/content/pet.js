@@ -1596,7 +1596,7 @@
   function listenForRuntimeMessages() {
     if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.onMessage) return
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (!message || typeof message !== 'object') return
+      if (!message || typeof message !== 'object') return false
       if (message.type === 'FORMLEE_CLEAR_PRIVATE_STATE' || message.type === 'RANKORA_CLEAR_PRIVATE_STATE') {
         state.plan = null
         state.values = {}
@@ -1610,7 +1610,8 @@
         state.scanError = null
         setPetState('needs-attention', 'Disconnected. Pair the assistant again before viewing workspace information.')
         renderPanel()
-        return
+        sendResponse({ ok: true })
+        return false
       }
       if (message.type === 'FORMLEE_SHOW_PET' || message.type === 'RANKORA_SHOW_PET') {
         // An explicit SHOW_PET hands the floating pet back, clearing the
@@ -1624,7 +1625,11 @@
         setHidden(false)
         setPetState('greeting', 'Here I am — right-click me for actions.')
         sendResponse({ ok: true })
+        return false
       }
+      // Unknown messages belong to another content-script listener. Returning
+      // false keeps this listener from silently claiming or closing the port.
+      return false
     })
   }
 

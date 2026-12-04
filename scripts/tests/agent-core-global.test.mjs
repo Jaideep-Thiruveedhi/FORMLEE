@@ -53,14 +53,16 @@ test('every extension context loads AgentCore before its consumers', async () =>
     'shared/formlee-config.js',
     'shared/agent-core.js',
     'shared/extension-policy.js',
-    'credits.js',
     'shared/message-response.js',
+    'shared/autofill-diagnostics.js',
+    'credits.js',
   ])
   assert.ok(background.indexOf('importScripts(') < background.indexOf('const AgentCore = globalThis.AgentCore'))
   assert.ok(background.indexOf('shared/agent-core.js') < background.indexOf('AgentCore.classifyUrl'))
   assert.ok(injection.indexOf('shared/agent-core.js') < injection.indexOf('content/agent.js'))
 
   const contentScripts = manifest.content_scripts[0].js
+  assert.ok(contentScripts.indexOf('shared/field-labels.js') < contentScripts.indexOf('content/pet.js'))
   assert.ok(contentScripts.indexOf('shared/agent-core.js') < contentScripts.indexOf('content/pet.js'))
   assert.ok(popup.indexOf('shared/agent-core.js') < popup.indexOf('popup.js'))
   assert.ok(sidepanel.indexOf('shared/agent-core.js') < sidepanel.indexOf('sidepanel.js'))

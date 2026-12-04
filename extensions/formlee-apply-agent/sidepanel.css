@@ -261,6 +261,7 @@ html, body {
   gap: 8px;
   margin-bottom: 14px;
 }
+.sp-diagnose-note { margin: -6px 0 14px; }
 
 .sp-btn {
   display: inline-flex;
@@ -319,6 +320,13 @@ html, body {
   gap: 6px;
   margin-bottom: 10px;
 }
+
+.sp-plan-review-controls { margin: 4px 0 10px; }
+.sp-plan-selection-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.sp-plan-selection-status { margin: 7px 0 0; color: var(--sp-muted); font-size: 11px; }
+.sp-plan-no-ready { margin: 8px 0; padding: 9px 10px; border: 1px solid var(--sp-border); border-radius: 9px; color: var(--sp-muted); font-size: 12px; }
+.sp-plan-value { margin-top: 4px; color: var(--sp-muted); font-size: 11px; overflow-wrap: anywhere; }
+.sp-plan-explanation { margin-top: 5px; color: var(--sp-muted); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 
 .sp-plan-list {
   list-style: none;
@@ -443,6 +451,8 @@ html, body {
 
 /* Results */
 .sp-results { margin-top: 14px; }
+.sp-diagnostics { margin-top: 14px; padding: 10px; border: 1px solid var(--sp-border); border-radius: 10px; background: var(--sp-elevated); }
+.sp-diagnostic-output { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--sp-text); font: inherit; font-size: 11px; line-height: 1.55; }
 
 .sp-section-subtitle {
   font-size: 12px;

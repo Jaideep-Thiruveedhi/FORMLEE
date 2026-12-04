@@ -275,6 +275,8 @@
         String(f.kind || ''),
         normalizeText(f.label || ''),
         normalizeText(f.group || ''),
+        normalizeText(f.inputName || ''),
+        normalizeText(f.inputId || ''),
         f.required === true ? '1' : '0',
         String(options),
       ].join('~')

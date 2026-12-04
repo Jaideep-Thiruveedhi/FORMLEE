@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Formlee Apply Agent",
+  "version": "1.2.0",
+  "description": "Formlee's review-before-fill assistant for examination application forms, including a floating AI pet on supported pages and a Beta documentation-backed JEE Main 2027 adapter. You approve every field; the agent never submits, pays, uploads documents or bypasses CAPTCHA/OTP.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "sidePanel"
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "host_permissions": [
+    "https://examinationservices.nic.in/JeeMaink2027/*",
+    "https://viteee.vit.ac.in/*",
+    "https://formlee.onrender.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://examinationservices.nic.in/JeeMaink2027/*",
+        "https://viteee.vit.ac.in/*"
+      ],
+      "js": [
+        "shared/agent-core.js",
+        "shared/field-labels.js",
+        "shared/agent-ui.js",
+        "shared/pet-core.js",
+        "content/pet.js"
+      ],
+      "run_at": "document_end"
+    }
+  ],
+  "action": {
+    "default_title": "Formlee Apply Agent",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self';"
+  },
+  "minimum_chrome_version": "114"
+}

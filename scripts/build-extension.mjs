@@ -75,15 +75,28 @@ function renderAgentCoreSource(source, mode) {
   return source.replace(needle, `const BUILD_MODE = ${JSON.stringify(mode)}`)
 }
 
-function validateBuiltAgentCore(coreSource, backgroundSource) {
+function validateBuiltAgentCore(coreSource, backgroundSource, messageResponseSource, autofillDiagnosticsSource) {
   if (!/module\.exports\s*=\s*api/.test(coreSource) || !/root\.AgentCore\s*=\s*api/.test(coreSource) || !/root\.FormleeAgentCore\s*=\s*api/.test(coreSource) || !/root\.RankoraAgentCore\s*=\s*api/.test(coreSource)) {
     throw new Error('Built extension is missing a required shared AgentCore export or compatibility alias.')
   }
   const importCall = backgroundSource.match(/importScripts\(([^)]*)\)/)
   const dependencies = importCall?.[1]?.match(/'[^']+'/g)?.map(value => value.slice(1, -1)) ?? []
-  const requiredOrder = ['shared/formlee-config.js', 'shared/agent-core.js', 'shared/extension-policy.js', 'credits.js']
+  const requiredOrder = ['shared/formlee-config.js', 'shared/agent-core.js', 'shared/extension-policy.js', 'shared/message-response.js', 'shared/autofill-diagnostics.js', 'credits.js']
   if (requiredOrder.some((dependency, index) => dependencies[index] !== dependency)) {
-    throw new Error('Built service worker has an invalid importScripts dependency order; shared/agent-core.js must load before its consumers.')
+    throw new Error('Built service worker has an invalid importScripts dependency order; shared dependencies must load before their consumers.')
+  }
+  if (!/root\.FormleeMessageResponse\s*=\s*api/.test(messageResponseSource) || !/respondAsync/.test(messageResponseSource)) {
+    throw new Error('Built extension is missing shared/message-response.js or its FormleeMessageResponse.respondAsync API.')
+  }
+  if (!/root\.FormleeAutofillDiagnostics\s*=\s*api/.test(autofillDiagnosticsSource) || !/buildReports/.test(autofillDiagnosticsSource) || !/formatReports/.test(autofillDiagnosticsSource)) {
+    throw new Error('Built extension is missing the shared autofill diagnostics API.')
+  }
+  const messageResponseImport = backgroundSource.indexOf("'shared/message-response.js'")
+  const creditsImport = backgroundSource.indexOf("'credits.js'")
+  const diagnosticsImport = backgroundSource.indexOf("'shared/autofill-diagnostics.js'")
+  const messageListener = backgroundSource.indexOf('chrome.runtime.onMessage.addListener')
+  if (messageResponseImport < 0 || diagnosticsImport < 0 || creditsImport < 0 || messageResponseImport > diagnosticsImport || diagnosticsImport > creditsImport || messageListener < 0 || diagnosticsImport > messageListener) {
+    throw new Error('Built service worker must import shared/autofill-diagnostics.js before credits.js and before registering its message listener.')
   }
   if (!/const AgentCore = globalThis\.AgentCore/.test(backgroundSource) || !/Formlee Apply Agent initialization failed: shared AgentCore is unavailable/.test(backgroundSource)) {
     throw new Error('Built service worker is missing the AgentCore initialization check.')
@@ -114,11 +127,14 @@ export async function buildExtension({ mode, apiOrigin, outputDir }) {
   await writeFile(path.join(destination, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
   const configPath = path.join(destination, 'shared', 'formlee-config.js')
   const agentCorePath = path.join(destination, 'shared', 'agent-core.js')
+  const messageResponsePath = path.join(destination, 'shared', 'message-response.js')
   await writeFile(configPath, renderConfigSource(await readFile(configPath, 'utf8'), mode, normalizedOrigin))
   await writeFile(agentCorePath, renderAgentCoreSource(await readFile(agentCorePath, 'utf8'), mode))
   validateBuiltAgentCore(
     await readFile(agentCorePath, 'utf8'),
-    await readFile(path.join(destination, 'background.js'), 'utf8')
+    await readFile(path.join(destination, 'background.js'), 'utf8'),
+    await readFile(messageResponsePath, 'utf8'),
+    await readFile(path.join(destination, 'shared', 'autofill-diagnostics.js'), 'utf8')
   )
 
   const entries = await readdir(destination, { withFileTypes: true })

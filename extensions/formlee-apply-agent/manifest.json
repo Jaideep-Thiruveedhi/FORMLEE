@@ -25,7 +25,7 @@
         "https://examinationservices.nic.in/JeeMaink2027/*",
         "https://viteee.vit.ac.in/*"
       ],
-      "js": ["shared/agent-core.js", "shared/agent-ui.js", "shared/pet-core.js", "content/pet.js"],
+      "js": ["shared/agent-core.js", "shared/field-labels.js", "shared/agent-ui.js", "shared/pet-core.js", "content/pet.js"],
       "run_at": "document_end"
     }
   ],

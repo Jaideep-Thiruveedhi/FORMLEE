@@ -9,7 +9,7 @@
  * historical Rankora header for older installed extension builds.
  */
 
-importScripts('shared/formlee-config.js', 'shared/agent-core.js', 'shared/extension-policy.js', 'credits.js', 'shared/message-response.js')
+importScripts('shared/formlee-config.js', 'shared/agent-core.js', 'shared/extension-policy.js', 'shared/message-response.js', 'shared/autofill-diagnostics.js', 'credits.js')
 
 const AgentCore = globalThis.AgentCore
 if (
@@ -19,12 +19,15 @@ if (
   typeof AgentCore.classifyUrl !== 'function' ||
   typeof AgentCore.isFillablePageKind !== 'function' ||
   !globalThis.FormleeMessageResponse ||
-  typeof globalThis.FormleeMessageResponse.respondAsync !== 'function'
+  typeof globalThis.FormleeMessageResponse.respondAsync !== 'function' ||
+  !globalThis.FormleeAutofillDiagnostics ||
+  typeof globalThis.FormleeAutofillDiagnostics.buildReports !== 'function'
 ) {
   throw new Error('Formlee Apply Agent initialization failed: shared AgentCore is unavailable. Ensure shared/agent-core.js loads before background.js.')
 }
 
 const SESSION_HEADER = 'x-formlee-agent-session'
+const AutofillDiagnostics = globalThis.FormleeAutofillDiagnostics
 
 const STORAGE_KEYS = {
   token: 'agentToken',
@@ -114,6 +117,21 @@ async function storedSession() {
   }
 }
 
+/**
+ * Explicit pairing gate for student actions that must not begin server work
+ * while the extension is unpaired. The failure is structured so the Side Panel
+ * can show the pairing surface instead of a transport error.
+ */
+async function requirePairedSession() {
+  const session = await storedSession()
+  if (session) return { ok: true, session }
+  return {
+    ok: false,
+    code: 'AGENT_SESSION_INVALID',
+    error: 'Not paired yet — paste a pairing code first.',
+  }
+}
+
 /* ------------------------------ agent API ------------------------------ */
 
 async function agentApi(path, options = {}) {
@@ -181,8 +199,16 @@ function sendToTab(tabId, message) {
     chrome.tabs.sendMessage(tabId, message, response => {
       const error = chrome.runtime.lastError
       if (error) {
-        const noReceiver = /receiving end does not exist/i.test(error.message)
-        resolve({ ok: false, error: noReceiver ? 'NO_CONTENT_SCRIPT' : error.message })
+        // A tab can have the floating Pet listener but not yet the scanner
+        // listener. Chrome then reports "message port closed", not "receiving
+        // end does not exist". Both mean the scanner did not answer and may be
+        // injectable; they are not treated as a successful response.
+        const noReceiver = /receiving end does not exist|message port closed/i.test(error.message || '')
+        resolve({
+          ok: false,
+          ...(noReceiver ? { code: 'NO_CONTENT_SCRIPT' } : { code: 'CONTENT_SCRIPT_MESSAGE_FAILED' }),
+          error: noReceiver ? 'NO_CONTENT_SCRIPT' : error.message,
+        })
         return
       }
       resolve(response || { ok: false, error: 'Empty response from the page.' })
@@ -232,7 +258,7 @@ async function scanActiveTab() {
     try {
       await chrome.scripting.executeScript({
         target: { tabId: active.tab.id },
-        files: ['shared/agent-core.js', 'content/agent.js'],
+        files: ['shared/agent-core.js', 'shared/field-labels.js', 'content/agent.js'],
       })
     } catch (error) {
       return {
@@ -324,7 +350,7 @@ function approvedAgainstPlan(approved, plan) {
   }
   const plannedByIndex = new Map(
     plan.items
-      .filter(item => item && item.status === 'mapped' && typeof item.canonical === 'string')
+      .filter(item => item && item.status === 'mapped' && typeof item.canonical === 'string' && item.confidence === 'HIGH' && item.needsReview !== true && item.kind !== 'file')
       .map(item => [item.index, item])
   )
   const seen = new Set()
@@ -348,10 +374,19 @@ async function fetchAgentValues(fields) {
   const res = await executeTool('generate_field_preview', { fields: Array.isArray(fields) ? fields : [] })
   if (!res.ok) {
     const failure = (res.body && res.body.result) || res.body || {}
-    return { ok: false, error: failure.error || ('Could not fetch values (HTTP ' + res.status + ')') }
+    return {
+      ok: false,
+      code: failure.code || 'VALUES_UNAVAILABLE',
+      error: failure.error || ('Could not fetch values (HTTP ' + res.status + ')'),
+    }
   }
   const data = res.body && res.body.result && res.body.result.data || {}
-  return { ok: true, values: data.values || {}, missing: data.missing || [] }
+  return {
+    ok: true,
+    values: data.values || {},
+    missing: data.missing || [],
+    profileFound: typeof data.profileFound === 'boolean' ? data.profileFound : undefined,
+  }
 }
 
 async function hashValueFingerprint(value) {
@@ -661,15 +696,7 @@ async function runVerifyOnTab(tab, payload) {
     return { ok: false, error: 'The active tab does not match the approved tab.', code: 'TAB_MISMATCH' }
   }
 
-  let approved = []
-  if (Array.isArray(payload.approved) && payload.approved.length > 0) {
-    approved = payload.approved
-  } else if (context && context.plan && Array.isArray(context.plan.items)) {
-    // Fall back to the last plan's mapped fields if the payload omits them.
-    approved = context.plan.items
-      .filter(item => item && item.status === 'mapped' && typeof item.canonical === 'string')
-      .map(item => ({ index: item.index, canonical: item.canonical }))
-  }
+  const approved = Array.isArray(payload.approved) ? payload.approved : []
   if (approved.length === 0) {
     return { ok: false, error: 'No approved fields to verify.', code: 'INVALID_ACTION' }
   }
@@ -765,7 +792,11 @@ async function runFillFromAction(tab, payload) {
   const valuesResponse = await fetchAgentValues(canonicals)
   if (!valuesResponse.ok) {
     await Credits.releaseCredit({ reservationId: payload.reservationId, approvalRef: payload.approvalRef })
-    return { ok: false, error: valuesResponse.error || 'Could not retrieve the approved values.', code: 'VALUES_UNAVAILABLE' }
+    return {
+      ok: false,
+      error: valuesResponse.error || 'Could not retrieve the approved values.',
+      code: valuesResponse.code || 'VALUES_UNAVAILABLE',
+    }
   }
 
   const fills = []
@@ -780,7 +811,11 @@ async function runFillFromAction(tab, payload) {
   if (fills.length === 0) {
     await clearPlanContext()
     await Credits.releaseCredit({ reservationId: payload.reservationId, approvalRef: payload.approvalRef })
-    return { ok: false, error: 'No saved values were available for the approved fields.', code: 'NO_VALUES' }
+    return {
+      ok: false,
+      error: 'No saved values were available for the approved fields.',
+      code: 'NO_VALUES',
+    }
   }
 
   const fillResponse = await sendToTab(tab.id, {
@@ -791,7 +826,11 @@ async function runFillFromAction(tab, payload) {
   await clearPlanContext()
   if (!fillResponse.ok) {
     await Credits.releaseCredit({ reservationId: payload.reservationId, approvalRef: payload.approvalRef })
-    return { ok: false, error: fillResponse.error || 'The page could not be filled.', code: 'FILL_FAILED' }
+    return {
+      ok: false,
+      error: fillResponse.error || 'The page could not be filled.',
+      code: fillResponse.code || 'FILL_FAILED',
+    }
   }
 
   // Re-read the page after writes. The first response checks setter results;
@@ -849,7 +888,17 @@ async function runFillFromAction(tab, payload) {
           ? 'filled'
           : readbackStatus === 'filled' ? 'unverified' : readbackStatus,
     }
-    if (result.status === 'filled') result.valueHash = await hashValueFingerprint(readback.value)
+    if (result.status === 'filled') {
+      // Select/radio controls expose an option value (e.g. "F") while the
+      // approved Vault value is a label/enum (e.g. "FEMALE"). The server's
+      // approval fingerprint binds the approved Vault value, so hash that
+      // value here. The local DOM readback above already proved the control
+      // retained the value the content script actually wrote.
+      const approvedValue = Object.prototype.hasOwnProperty.call(valuesResponse.values, item.canonical)
+        ? valuesResponse.values[item.canonical]
+        : readback.value
+      result.valueHash = await hashValueFingerprint(approvedValue)
+    }
     return result
   }))
   const verificationResponse = await executeTool('verify_filled_fields', {
@@ -885,6 +934,108 @@ async function runFillFromAction(tab, payload) {
     creditFinalizationError: creditResult.ok ? undefined : creditResult.error,
   }
 }
+/* ------------------------------ read-only diagnosis ------------------------------ */
+
+async function ensureContentScript(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['shared/agent-core.js', 'shared/field-labels.js', 'content/agent.js'],
+    })
+    return { ok: true }
+  } catch (error) {
+    return {
+      ok: false,
+      error: 'Chrome refused script injection on this page. The agent only runs on normal http(s) web pages — chrome:// pages, the Chrome Web Store and PDF viewers are off limits.',
+      code: 'CONTENT_SCRIPT_INJECTION_FAILED',
+    }
+  }
+}
+
+/**
+ * Read-only autofill diagnosis. It checks pairing, Vault availability, label,
+ * mapping and target discovery, but never creates an approval, reserves a
+ * credit, writes a value, or dispatches input/change events.
+ */
+async function diagnoseActiveTab() {
+  const active = await activeTab()
+  if (!active.ok) return active
+
+  const context = await readPlanContext()
+  if (!context || !AgentCore.isPlanFresh(context, Date.now())) {
+    await clearPlanContext()
+    return { ok: false, error: 'The inspected plan is missing or expired. Inspect the page again.', code: 'STALE_PLAN' }
+  }
+  if (active.tab.id !== context.tabId) {
+    return { ok: false, error: 'The active tab does not match the inspected application.', code: 'TAB_MISMATCH' }
+  }
+
+  const gate = gateTab(active.tab)
+  if (!gate.ok) return gate
+  if (gate.classified.adapter !== context.adapter || gate.classified.sanitizedUrl !== context.url) {
+    await clearPlanContext()
+    return { ok: false, error: 'The tab navigated after inspection. Inspect the new page again.', code: 'PAGE_CHANGED' }
+  }
+
+  const pageResponse = await sendToTab(active.tab.id, { type: 'FORMLEE_PAGE' })
+  if (!pageResponse.ok || !pageResponse.page) {
+    return { ok: false, error: pageResponse.error || 'The page could not be re-checked.', code: 'PAGE_CHECK_FAILED' }
+  }
+  const current = pageResponse.page
+  if (
+    current.adapter !== context.adapter ||
+    current.url !== context.url ||
+    current.fingerprint !== context.fingerprint ||
+    !AgentCore.isFillablePageKind(current.kind)
+  ) {
+    await clearPlanContext()
+    return { ok: false, error: 'The page changed after inspection. Inspect the current page again.', code: 'PAGE_CHANGED' }
+  }
+
+  const diagnosticItems = (Array.isArray(context.plan.items) ? context.plan.items : [])
+    .filter(item => item && typeof item.index === 'number')
+    .map(item => ({ index: item.index, canonical: item.canonical || null }))
+
+  let locateResponse = await sendToTab(active.tab.id, { type: 'FORMLEE_LOCATE', items: diagnosticItems })
+  if (!locateResponse.ok && locateResponse.error === 'NO_CONTENT_SCRIPT') {
+    const injected = await ensureContentScript(active.tab.id)
+    if (!injected.ok) return injected
+    locateResponse = await sendToTab(active.tab.id, { type: 'FORMLEE_LOCATE', items: diagnosticItems })
+  }
+  if (!locateResponse.ok) {
+    return {
+      ok: false,
+      error: locateResponse.error || 'The page content script did not answer the read-only diagnosis.',
+      code: locateResponse.code || 'CONTENT_SCRIPT_UNAVAILABLE',
+    }
+  }
+
+  const canonicals = [...new Set(
+    (Array.isArray(context.plan.items) ? context.plan.items : [])
+      .filter(item => item && item.status === 'mapped' && typeof item.canonical === 'string')
+      .map(item => item.canonical)
+  )]
+  const valuesResponse = canonicals.length > 0
+    ? await fetchAgentValues(canonicals)
+    : { ok: true, values: {}, missing: [], profileFound: undefined }
+
+  const diagnostics = AutofillDiagnostics.buildPlanReports(context.plan, [], {
+    pairingIdentity: valuesResponse.ok
+      ? true
+      : valuesResponse.code === 'AGENT_SESSION_INVALID'
+        ? false
+        : undefined,
+    profileFound: valuesResponse.profileFound,
+    values: valuesResponse.values || {},
+    profileLookupError: !valuesResponse.ok,
+    profileLookupCode: valuesResponse.code,
+    backgroundDelivered: true,
+    locateResponse,
+  })
+
+  return { ok: true, readOnly: true, diagnostics, fingerprint: current.fingerprint }
+}
+
 /* ------------------------------ navigation invalidation ------------------------------ */
 
 async function invalidatePlanForTab(tabId) {
@@ -946,8 +1097,13 @@ async function handleAgentMessage(message) {
         error: probe.ok === true ? null : ((probe.body && probe.body.error) || 'Session invalid.'),
       }
     }
-    case 'SCAN':
+    case 'SCAN': {
+      const pairing = await requirePairedSession()
+      if (!pairing.ok) return pairing
       return scanAndMap()
+    }
+    case 'DIAGNOSE':
+      return diagnoseActiveTab()
     case 'CREATE_APPROVAL':
       return createServerApproval(Array.isArray(message.approved) ? message.approved : [])
     case 'FILL':

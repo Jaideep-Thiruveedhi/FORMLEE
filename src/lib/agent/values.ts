@@ -15,6 +15,8 @@ import { prisma } from '@/lib/prisma'
 export interface AgentValuesResult {
   values: Record<string, string | boolean>
   missing: string[]
+  /** Whether this paired workspace has a StudentProfile row. Never a profile value. */
+  profileFound?: boolean
 }
 
 const MAX_REQUESTED_FIELDS = 30
@@ -31,7 +33,7 @@ export async function resolveAgentValues(workspaceId: string, requested: unknown
 
   const profile = await prisma.studentProfile.findUnique({ where: { workspaceId } })
   if (!profile) {
-    return { values, missing: [...fields] }
+    return { values, missing: [...fields], profileFound: false }
   }
 
   for (const field of fields) {
@@ -43,5 +45,5 @@ export async function resolveAgentValues(workspaceId: string, requested: unknown
     }
   }
 
-  return { values, missing }
+  return { values, missing, profileFound: true }
 }

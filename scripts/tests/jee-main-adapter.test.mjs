@@ -190,23 +190,18 @@ test('unidentifiable date-of-birth controls stay manual instead of being guessed
   assert.equal(result.canonical, null)
 })
 
-test('confirmation, parent, nationality, eligibility-state and address fields stay manual', () => {
+test('confirmation, nationality, eligibility-state and unscoped address fields stay manual', () => {
   const labels = [
     'Confirm Category',
     'Confirm Email Address',
     'Confirm Mobile Number',
     'Alternate Contact No. (Optional)',
     'Nationality',
-    'Father/Guardian Name',
-    'Mother/Guardian Name',
     'State/UT from where 12th/Equivalent Passed/Appearing',
     'Premises No.',
     'Sub-locality',
     'Locality',
     'Country',
-    'State',
-    'District',
-    'Pin code',
   ]
   for (const label of labels) {
     const result = mapJeeMainField(
@@ -223,6 +218,39 @@ test('confirmation, parent, nationality, eligibility-state and address fields st
   )
   assert.match(eligibility.reason, /State of Eligibility/i)
   assert.match(eligibility.reason, /not your home state/i)
+})
+
+test('bilingual parent labels map only to the matching saved Student Vault property', () => {
+  const mother = mapJeeMainField(descriptor('माता / अभिभावक का नाम (Mother / Guardian Name)'), 'personal')
+  const father = mapJeeMainField(descriptor('पिता / अभिभावक का नाम (Father / Guardian Name)'), 'personal')
+  const guardian = mapJeeMainField(descriptor('Guardian Name'), 'personal')
+  const bothParents = mapJeeMainField(descriptor('Father and Mother Name'), 'personal')
+  assert.equal(mother.canonical, 'motherName')
+  assert.equal(father.canonical, 'fatherName')
+  assert.equal(guardian.canonical, 'guardianName')
+  assert.equal(mapJeeMainField(descriptor('Father/Guardian Name'), 'personal').canonical, 'fatherName')
+  assert.equal(mapJeeMainField(descriptor('Mother/Guardian Name'), 'personal').canonical, 'motherName')
+  assert.deepEqual(bothParents.ambiguous, ['motherName', 'fatherName'])
+  assert.notEqual(father.canonical, mother.canonical)
+})
+
+test('present and permanent address components map only when their address context is explicit', () => {
+  assert.equal(mapJeeMainField(descriptor('Permanent Address'), 'personal').canonical, 'permanentAddressLine')
+  assert.equal(mapJeeMainField(descriptor('Present Address'), 'personal').canonical, 'currentAddressLine')
+  assert.equal(mapJeeMainField(descriptor('Correspondence Address'), 'personal').canonical, 'currentAddressLine')
+  assert.equal(mapJeeMainField(descriptor('स्थायी पता (Permanent Address)'), 'personal').canonical, 'permanentAddressLine')
+  assert.equal(mapJeeMainField(descriptor('वर्तमान पता (Correspondence Address)'), 'personal').canonical, 'currentAddressLine')
+  assert.equal(mapJeeMainField(descriptor('District', 'text', { group: 'Permanent Address' }), 'personal').canonical, 'permanentDistrict')
+  assert.equal(mapJeeMainField(descriptor('State', 'select', { group: 'Present Address' }), 'personal').canonical, 'currentState')
+  assert.equal(mapJeeMainField(descriptor('PIN Code', 'text', { group: 'Permanent Address' }), 'personal').canonical, 'permanentPinCode')
+  assert.equal(mapJeeMainField(descriptor('Address'), 'personal').status, 'ambiguous')
+  assert.equal(mapJeeMainField(descriptor('State'), 'personal').status, 'manual')
+})
+
+test('missing parent values remain missing instead of being synthesized or crossed', () => {
+  assert.equal(valueFromProfileRow({ motherName: null, fatherName: 'Arun' }, 'motherName'), null)
+  assert.equal(valueFromProfileRow({ motherName: 'SREE Lakshmi', fatherName: 'Arun' }, 'motherName'), 'SREE Lakshmi')
+  assert.equal(valueFromProfileRow({ motherName: 'SREE Lakshmi', fatherName: 'Arun' }, 'fatherName'), 'Arun')
 })
 
 test('control compatibility is enforced instead of writing a value into the wrong widget', () => {
@@ -243,10 +271,14 @@ test('password, identity documents, payments, declarations and uploads are refus
     descriptor('CAPTCHA', 'text'),
     descriptor('Aadhaar Number', 'text'),
     descriptor('Card Number', 'text'),
+    descriptor('Payment Details', 'text'),
+    descriptor('OTP', 'text'),
     descriptor('Upload Photograph', 'file'),
     descriptor('Signature', 'file'),
     descriptor('Declaration', 'checkbox'),
     descriptor('I agree to the undertaking', 'checkbox'),
+    descriptor('Final Submission', 'button'),
+    descriptor('Submit Application', 'text'),
   ]
   for (const item of cases) {
     const result = mapJeeMainField(item, 'personal')
@@ -472,6 +504,8 @@ test('fingerprints are stable, structural and change when the page structure cha
   assert.notEqual(first, AgentCore.computeFingerprint([fields[0], { ...fields[1], group: 'Other' }]))
   assert.notEqual(first, AgentCore.computeFingerprint([fields[0], { ...fields[1], options: [{}] }]))
   assert.notEqual(first, AgentCore.computeFingerprint([fields[0], { ...fields[1], required: true }]))
+  assert.notEqual(first, AgentCore.computeFingerprint([{ ...fields[0], inputName: 'candidateName' }, fields[1]]))
+  assert.notEqual(first, AgentCore.computeFingerprint([{ ...fields[0], inputId: 'candidate-name' }, fields[1]]))
 })
 
 test('plan context matching requires the same tab, sanitised URL and fingerprint', () => {
@@ -521,7 +555,7 @@ test('manifest keeps a minimal explicit host allowlist for every registered adap
   const manifest = JSON.parse(readRepo('extensions/formlee-apply-agent/manifest.json'))
   assert.equal(manifest.manifest_version, 3)
   assert.equal(manifest.version, '1.2.0')
-  assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'scripting', 'storage'])
+  assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'scripting', 'sidePanel', 'storage'])
   assert.equal(manifest.host_permissions.includes('https://examinationservices.nic.in/JeeMaink2027/*'), true)
   assert.equal(manifest.host_permissions.includes('https://viteee.vit.ac.in/*'), true)
   assert.deepEqual(
@@ -567,7 +601,7 @@ test('the JEE integration does not add a second agent or claim official affiliat
   assert.match(content, /FORMLEE_PAGE/)
   assert.match(content, /expectedFingerprint/)
   assert.match(content, /unverified/)
-  assert.match(background, /importScripts\('shared\/agent-core\.js'[^)]*\)/)
+  assert.match(background, /importScripts\([^)]*'shared\/agent-core\.js'[^)]*\)/)
   assert.match(background, /PAGE_CHANGED/)
   assert.match(background, /clearPlanContext/)
   assert.match(page, /\/apply\/agent\/jee-main-2027-demo/)
@@ -629,7 +663,7 @@ test('private document guidance is advisory and checks only the published format
   assert.match(jeeUploadGuidance('PHOTO', null).message, /private Formlee documents/i)
 })
 
-test('the strict JEE canonical allowlist never widens to state, address, parents or declarations', () => {
+test('JEE canonical allowlist includes explicit vault data but excludes ambiguous or unsafe values', () => {
   const allowed = new Set(JEE_MAIN_FILLABLE_CANONICALS)
   for (const field of [
     'fullName',
@@ -637,6 +671,17 @@ test('the strict JEE canonical allowlist never widens to state, address, parents
     'dateOfBirth',
     'email',
     'mobileNumber',
+    'motherName',
+    'fatherName',
+    'guardianName',
+    'permanentAddressLine',
+    'permanentDistrict',
+    'permanentState',
+    'permanentPinCode',
+    'currentAddressLine',
+    'currentDistrict',
+    'currentState',
+    'currentPinCode',
     'category',
     'class10Board',
     'class12Board',

@@ -100,6 +100,17 @@ test('configured production package grants only the exact HTTPS application orig
   assert.ok(filePaths.every(file => !file.endsWith('.map') && !file.startsWith('.env')))
   assert.ok(!filePaths.includes('README.md'))
   assert.ok(filePaths.includes('shared/extension-policy.js'))
+  assert.ok(filePaths.includes('shared/message-response.js'), 'production package must contain the message response helper')
+  assert.ok(filePaths.includes('shared/autofill-diagnostics.js'), 'production package must contain the safe autofill diagnostics helper')
+  assert.ok(filePaths.includes('shared/field-labels.js'), 'production package must contain the content label resolver')
+  assert.ok(filePaths.includes('shared/field-review.js'), 'production package must contain the approval eligibility helper')
+  const builtBackground = await readFile(path.join(result.outputDir, 'background.js'), 'utf8')
+  const messageResponseImport = builtBackground.indexOf("'shared/message-response.js'")
+  const diagnosticsImport = builtBackground.indexOf("'shared/autofill-diagnostics.js'")
+  assert.ok(messageResponseImport >= 0, 'service worker must import the message response helper')
+  assert.ok(messageResponseImport < diagnosticsImport && diagnosticsImport < builtBackground.indexOf("'credits.js'"), 'diagnostics helper must load before credits')
+  assert.ok(messageResponseImport < builtBackground.indexOf('chrome.runtime.onMessage.addListener'), 'message response helper must load before listener use')
+  assert.ok(diagnosticsImport < builtBackground.indexOf('chrome.runtime.onMessage.addListener'), 'diagnostics helper must load before listener use')
 })
 
 test('manifest keeps a narrow MV3 permission and host allowlist', async () => {

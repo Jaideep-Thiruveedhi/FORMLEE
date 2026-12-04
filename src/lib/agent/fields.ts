@@ -206,6 +206,9 @@ const UNSAFE_PATTERNS: RegExp[] = [
   /\baadhar\b/i,
   /\bupload\b/i,
   /\battach(ment)?\b/i,
+  /\bdeclaration\b|\bundertaking\b|\bconsent\b|\bi\s+agree\b/i,
+  /\bfinal\s+(?:submit|submission)\b/i,
+  /\bsubmit\s+(?:application|form)\b/i,
 ]
 
 export function isUnsafeFieldDescriptor(input: {

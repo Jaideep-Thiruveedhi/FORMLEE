@@ -125,20 +125,31 @@
             <span class="sp-btn-icon" aria-hidden="true">🔍</span>
             <span>Scan this form</span>
           </button>
-          <button class="sp-btn" id="fill-btn" type="button" disabled>
+          <button class="sp-btn primary" id="fill-btn" type="button" disabled>
             <span class="sp-btn-icon" aria-hidden="true">✓</span>
-            <span>Fill approved fields</span>
+            <span>Fill Selected Fields</span>
           </button>
+          <button class="sp-btn ghost" id="diagnose-btn" type="button" disabled>Diagnose Autofill</button>
           <button class="sp-btn ghost" id="clear-btn" type="button" disabled>Clear plan</button>
         </div>
+        <p class="sp-hint sp-diagnose-note">Diagnosis is read-only. It checks pairing, saved Vault values, mappings and target controls without writing fields or using credits. Filling remains a separate approved action.</p>
 
         <div class="sp-plan" id="plan-empty">
           <p class="sp-hint">Scan a supported form to see which fields Formlee can fill from your Student Information Vault.</p>
         </div>
 
         <div class="sp-plan" id="plan-container" hidden>
+          <h3 class="sp-section-subtitle" id="field-review-heading">Review detected fields</h3>
           <div class="sp-plan-summary" id="plan-summary"></div>
+          <div class="sp-plan-review-controls">
+            <div class="sp-plan-selection-actions">
+              <button class="sp-btn ghost sm" id="select-all-ready-btn" type="button" disabled>Select all READY fields</button>
+              <button class="sp-btn ghost sm" id="clear-selections-btn" type="button" disabled>Clear selections</button>
+            </div>
+            <p class="sp-plan-selection-status" id="selection-status" role="status" aria-live="polite">No fields selected.</p>
+          </div>
           <ul class="sp-plan-list" id="plan-list"></ul>
+          <p class="sp-plan-no-ready" id="plan-no-ready" role="status" hidden></p>
           <p class="sp-safety" id="plan-safety">Only checked fields will be filled. Password, OTP, CAPTCHA, payment, declaration and upload fields are never included.</p>
           <div class="sp-your-turn" id="your-turn-notice" role="status" aria-live="polite">
             <strong>Your Turn:</strong> If the portal asks for a CAPTCHA, OTP, payment, declaration, document upload or final submission, complete it directly on the portal. Formlee will not perform those actions.
@@ -149,6 +160,10 @@
           <h3 class="sp-section-subtitle">Results</h3>
           <ul class="sp-results-list" id="results-list"></ul>
         </div>
+        <section class="sp-diagnostics" id="diagnostic-container" hidden aria-live="polite">
+          <h3 class="sp-section-subtitle">Autofill diagnosis</h3>
+          <pre id="diagnostic-output" class="sp-diagnostic-output"></pre>
+        </section>
       </section>
 
       <!-- Missing profile information -->
@@ -197,6 +212,8 @@
     <script src="shared/pet-core.js"></script>
     <script src="shared/agent-core.js"></script>
     <script src="shared/task-response.js"></script>
+    <script src="shared/field-review.js"></script>
+    <script src="shared/autofill-diagnostics.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>

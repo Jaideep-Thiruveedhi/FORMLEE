@@ -42,11 +42,68 @@ test('message delivery tolerates a response channel that closes before completio
   await new Promise(resolve => setImmediate(resolve))
 })
 
-test('background keeps sender validation before async dispatch and imports response helper before listener use', () => {
-  assert.ok(background.indexOf("'shared/message-response.js'") < background.indexOf('chrome.runtime.onMessage.addListener'))
+test('background imports the response helper before credits and listener use', () => {
+  const helperImport = background.indexOf("'shared/message-response.js'")
+  const diagnosticsImport = background.indexOf("'shared/autofill-diagnostics.js'")
+  const creditsImport = background.indexOf("'credits.js'")
+  const listener = background.indexOf('chrome.runtime.onMessage.addListener')
+  assert.ok(helperImport >= 0 && helperImport < diagnosticsImport && diagnosticsImport < creditsImport && creditsImport < listener)
+  assert.match(background, /FormleeMessageResponse\.respondAsync\(\(\) => handleAgentMessage\(message\), sendResponse\)/)
+})
+
+test('background keeps sender validation before async dispatch', () => {
   const validation = background.indexOf('FormleeExtensionPolicy.isAllowedMessageSender(')
   const dispatch = background.indexOf('FormleeMessageResponse.respondAsync(() => handleAgentMessage(message), sendResponse)')
   assert.ok(validation >= 0 && validation < dispatch)
+})
+
+test('background accepts only explicitly submitted HIGH-confidence plan items for fill', () => {
+  assert.match(background, /function approvedAgainstPlan\(approved, plan\)[\s\S]*confidence === 'HIGH' && item\.needsReview !== true/)
+  assert.match(background, /const approved = Array\.isArray\(payload\.approved\) \? payload\.approved : \[\]/)
+  assert.match(background, /The approval list does not match the inspected plan/)
+})
+
+test('SCAN treats a Pet-only port closure as a missing scanner, not a successful response', () => {
+  // The floating Pet is registered statically. When only that listener is
+  // present, Chrome reports "message port closed" for SCAN even though the
+  // scanner can still be injected. Background must retry injection in that case.
+  assert.match(
+    background,
+    /receiving end does not exist\|message port closed/i
+  )
+  assert.match(background, /code: 'NO_CONTENT_SCRIPT'/)
+  assert.match(background, /error: noReceiver \? 'NO_CONTENT_SCRIPT' : error\.message/)
+})
+
+test('SCAN is gated by pairing before any Tool Registry or content-script work', () => {
+  const scanCase = background.slice(
+    background.indexOf("case 'SCAN':"),
+    background.indexOf("case 'DIAGNOSE':")
+  )
+  assert.ok(scanCase.length > 0)
+  assert.match(scanCase, /await requirePairedSession\(\)/)
+  assert.match(scanCase, /if \(!pairing\.ok\) return pairing/)
+  assert.match(scanCase, /return scanAndMap\(\)/)
+  assert.match(background, /code: 'AGENT_SESSION_INVALID'/)
+  assert.match(background, /Not paired yet — paste a pairing code first\./)
+})
+
+test('Side Panel shows the pairing surface before sending SCAN while unpaired', () => {
+  const runScan = sidepanel.slice(
+    sidepanel.indexOf('async function runScan()'),
+    sidepanel.indexOf("const response = await sendRuntime({ type: 'SCAN' })")
+  )
+  assert.match(runScan, /await checkConnection\(false\)/)
+  assert.match(runScan, /if \(!state\.connected\)/)
+  assert.match(runScan, /Not paired yet — paste a pairing code first\./)
+})
+
+test('side panel displays a timed error when the background never answers readiness', () => {
+  const readiness = sidepanel.slice(sidepanel.indexOf('async function loadReadiness()'), sidepanel.indexOf('function renderReadiness('))
+  assert.match(readiness, /Promise\.race\(/)
+  assert.match(readiness, /READINESS_TIMEOUT/)
+  assert.match(readiness, /Timed out waiting for the extension background service worker/)
+  assert.match(readiness, /Could not load readiness/)
 })
 
 test('side panel normalizes the actual task and step API envelopes', () => {
@@ -76,7 +133,7 @@ test('task API failures display backend messages, codes, or HTTP status', () => 
 test('scan is gated by the active tab adapter, injects only after a missing receiver, then validates scan identity', () => {
   assert.match(background, /chrome\.tabs\.query\(\{ active: true, currentWindow: true \}\)/)
   assert.match(background, /response\.error === 'NO_CONTENT_SCRIPT'/)
-  assert.match(background, /files: \['shared\/agent-core\.js', 'content\/agent\.js'\]/)
+  assert.match(background, /files: \['shared\/agent-core\.js', 'shared\/field-labels\.js', 'content\/agent\.js'\]/)
   assert.match(background, /page\.url !== gate\.classified\.sanitizedUrl/)
   assert.match(background, /const scanTool = await executeTool\('scan_supported_application_page'/)
   assert.match(background, /const mapResponse = await executeTool\('map_application_fields'/)

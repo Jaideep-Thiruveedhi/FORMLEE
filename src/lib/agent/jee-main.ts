@@ -69,9 +69,9 @@ export interface AgentPageClassification {
 
 /**
  * The only profile fields the JEE Main adapter may ever map. This is narrower
- * than the generic agent on purpose: parent names, nationality, eligibility
- * state, address components, exam choices, identity documents, declarations
- * and uploads are not represented or are too sensitive to automate.
+ * than the generic agent on purpose: values must come from explicit saved
+ * Student Vault properties. Eligibility state, exam choices, identity
+ * documents, declarations and uploads remain manual or unsafe.
  */
 export const JEE_MAIN_FILLABLE_CANONICALS = [
   'fullName',
@@ -82,6 +82,19 @@ export const JEE_MAIN_FILLABLE_CANONICALS = [
   'dateOfBirthYear',
   'email',
   'mobileNumber',
+  'fatherName',
+  'motherName',
+  'guardianName',
+  'permanentAddressLine',
+  'permanentCity',
+  'permanentDistrict',
+  'permanentState',
+  'permanentPinCode',
+  'currentAddressLine',
+  'currentCity',
+  'currentDistrict',
+  'currentState',
+  'currentPinCode',
   'category',
   'class10Board',
   'class12Board',
@@ -448,6 +461,8 @@ const UNSAFE_PATTERNS: RegExp[] = [
   /\bundertaking\b/i,
   /\bi\s+agree\b/i,
   /\bconsent\b/i,
+  /\bfinal\s+(?:submit|submission)\b/i,
+  /\bsubmit\s+(?:application|form)\b/i,
 ]
 
 function unsafeReason(descriptor: JeeFieldDescriptorLike): string | null {
@@ -528,9 +543,9 @@ const PERSONAL_MANUAL_REASONS: Record<string, string> = {
     'Alternate contact details are not stored in your Formlee profile; fill this yourself.',
   nationality: 'Nationality is not stored in your Formlee profile; fill this yourself.',
   fatherguardianname:
-    'Parent/guardian details are not stored in Formlee; fill this yourself.',
+    'Father or guardian name was not mapped safely; fill it yourself.',
   motherguardianname:
-    'Parent/guardian details are not stored in Formlee; fill this yourself.',
+    'Mother or guardian name was not mapped safely; fill it yourself.',
   stateutfromwhere12thequivalentpassedappearing:
     'This is the State of Eligibility (where Class 12 was passed/appeared), not your home state. Fill it yourself.',
   stateofeligibility:
@@ -570,10 +585,32 @@ const PERSONAL_MANUAL_REASONS: Record<string, string> = {
 function mapPersonal(descriptor: JeeFieldDescriptorLike): JeeMappingDecision {
   const key = squash(descriptor.label)
   const groupKey = squash(descriptor.group ?? '')
-  const context = groupKey + ' ' + key
+  const raw = `${descriptor.label} ${descriptor.group ?? ''}`.toLowerCase()
+  const mother = /\bmother\b|\bmothers\b|माता|माँ/.test(raw)
+  const father = /\bfather\b|\bfathers\b|पिता/.test(raw)
+  const guardian = /\bguardian\b|अभिभावक/.test(raw)
+  const parentName = /\bname\b|नाम/.test(raw)
+
+  if (parentName && mother && father) {
+    return ambiguous(['motherName', 'fatherName'], 'The label mentions both parents — choose which saved name the field requests.')
+  }
+  if (parentName && (mother || father || guardian)) {
+    const canonical = mother ? 'motherName' : father ? 'fatherName' : 'guardianName'
+    if (!compatible(descriptor.kind, ['text', 'textarea'])) {
+      return manual('The parent/guardian name uses a non-text control; fill it yourself.')
+    }
+    return mapped(canonical, 'Explicit mother, father or guardian wording matched the corresponding saved Student Vault property.')
+  }
+
+  if (/state\s*\/\s*ut.*(?:12th|class\s*12|equivalent)|state of eligibility|राज्य.*(?:12|पात्रता)/.test(raw)) {
+    return manual('This is the State of Eligibility (where Class 12 was passed/appeared), not your home state or address state. Select it yourself.')
+  }
+  if (key.startsWith('confirm') && PERSONAL_MANUAL_REASONS[key]) {
+    return manual(PERSONAL_MANUAL_REASONS[key])
+  }
 
   if (
-    ['candidatesname', 'candidatename', 'nameofthecandidate', 'applicantname', 'nameofapplicant'].includes(key)
+    ['fullname', 'candidatesname', 'candidatesfullname', 'candidatename', 'candidatefullname', 'nameofthecandidate', 'applicantname', 'applicantfullname', 'nameofapplicant'].includes(key)
   ) {
     return compatible(descriptor.kind, ['text'])
       ? mapped('fullName', 'Documented personal-details label matched your saved full name.')
@@ -604,8 +641,8 @@ function mapPersonal(descriptor: JeeFieldDescriptorLike): JeeMappingDecision {
       : manual('The portal uses a non-choice control for category; fill it yourself.')
   }
 
-  const dobInGroup = DOB_CONTEXT.test(groupKey)
-  const dobInLabel = DOB_LABEL.test(key)
+  const dobInGroup = DOB_CONTEXT.test(groupKey) || /जन्म\s*(?:तिथि|दिनांक)/.test(raw)
+  const dobInLabel = DOB_LABEL.test(key) || /जन्म\s*(?:तिथि|दिनांक)/.test(descriptor.label)
   if (dobInGroup || dobInLabel) {
     if (descriptor.kind === 'date' && dobInLabel) {
       return mapped('dateOfBirth', 'Documented date-of-birth label on a native date input.')
@@ -619,6 +656,44 @@ function mapPersonal(descriptor: JeeFieldDescriptorLike): JeeMappingDecision {
     return manual(
       'The official JEE Main date of birth is entered through day/month/year selections. This control could not be identified safely, so it is left for you.'
     )
+  }
+
+  const permanent = /\bpermanent\b|स्थायी/.test(raw)
+  const present = /\b(?:present|current|correspondence)\b|वर्तमान/.test(raw)
+  const hasAddressContext = /\baddress\b|पता/.test(raw)
+  const isCity = /\bcity\b|\btown\b/.test(raw)
+  const isDistrict = /\bdistrict\b|जिला/.test(raw)
+  const isState = /\bstate\b|\bstate\s*\/\s*ut\b|राज्य/.test(raw)
+  const isPin = /\bpin(?:\s*code)?\b|\bpincode\b|\bpostal\s*code\b|\bzip\b|पिन\s*कोड/.test(raw)
+  const isAddress = hasAddressContext && !isCity && !isDistrict && !isState && !isPin
+  const addressPart = isAddress || isCity || isDistrict || isState || isPin
+  if (addressPart) {
+    if (permanent && present) return ambiguous(['permanentAddressLine', 'currentAddressLine'], 'The label mentions both present and permanent addresses — choose the intended saved address.')
+    if (!permanent && !present && isAddress) {
+      return ambiguous(['permanentAddressLine', 'currentAddressLine'], 'Address type is not specified — choose present or permanent address.')
+    }
+    if (!permanent && !present) return manual('Address component has no clear present/permanent context; fill it yourself.')
+
+    const prefix = permanent ? 'permanent' : 'current'
+    const canonical: JeeMainFillableField | null = isAddress ? `${prefix}AddressLine`
+      : isCity ? `${prefix}City`
+        : isDistrict ? `${prefix}District`
+          : isState ? `${prefix}State`
+            : isPin ? `${prefix}PinCode` : null
+    if (!canonical) return manual('Address component could not be identified safely; fill it yourself.')
+    const compatibleKinds = isState ? ['text', 'select'] : ['text', 'textarea', 'number']
+    if (!compatible(descriptor.kind, compatibleKinds)) return manual('The address component uses an incompatible control; fill it yourself.')
+    return mapped(canonical, `Explicit ${permanent ? 'permanent' : 'present/current'} address wording matched the same Student Vault address property.`)
+  }
+
+  if (/ई.?मेल/.test(descriptor.label) && compatible(descriptor.kind, ['text', 'email'])) {
+    return mapped('email', 'Hindi email label matched the saved email address.')
+  }
+  if (/मोबाइल/.test(descriptor.label) && compatible(descriptor.kind, ['text', 'tel'])) {
+    return mapped('mobileNumber', 'Hindi mobile label matched the saved mobile number.')
+  }
+  if (/लिंग/.test(descriptor.label) && compatible(descriptor.kind, ['select', 'radio'])) {
+    return mapped('gender', 'Hindi gender label matched the saved gender.')
   }
 
   const reason = PERSONAL_MANUAL_REASONS[key]

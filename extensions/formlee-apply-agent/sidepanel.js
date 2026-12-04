@@ -15,6 +15,8 @@
   const AgentUI = typeof FormleeAgentUI !== 'undefined' ? FormleeAgentUI : null
   const PetCore = typeof FormleePetCore !== 'undefined' ? FormleePetCore : null
   const TaskResponse = typeof FormleeTaskResponse !== 'undefined' ? FormleeTaskResponse : null
+  const FieldReview = typeof FormleeFieldReview !== 'undefined' ? FormleeFieldReview : null
+  const AutofillDiagnostics = typeof FormleeAutofillDiagnostics !== 'undefined' ? FormleeAutofillDiagnostics : null
 
   // When the side panel is open it is the primary Pet surface: the floating
   // pet suppresses itself (see content/pet.js) until this flag flips back.
@@ -30,7 +32,10 @@
     lastScanPage: null,
     scanning: false,
     filling: false,
+    diagnosing: false,
     values: {},
+    valuesError: null,
+    profileFound: undefined,
     missing: [],
     readiness: null,
     petState: 'idle',
@@ -66,11 +71,18 @@
     readinessLabel: document.getElementById('readiness-label'),
     scanBtn: document.getElementById('scan-btn'),
     fillBtn: document.getElementById('fill-btn'),
+    diagnoseBtn: document.getElementById('diagnose-btn'),
+    diagnosticContainer: document.getElementById('diagnostic-container'),
+    diagnosticOutput: document.getElementById('diagnostic-output'),
     clearBtn: document.getElementById('clear-btn'),
     planEmpty: document.getElementById('plan-empty'),
     planContainer: document.getElementById('plan-container'),
     planSummary: document.getElementById('plan-summary'),
     planList: document.getElementById('plan-list'),
+    selectAllReadyBtn: document.getElementById('select-all-ready-btn'),
+    clearSelectionsBtn: document.getElementById('clear-selections-btn'),
+    selectionStatus: document.getElementById('selection-status'),
+    planNoReady: document.getElementById('plan-no-ready'),
     planSafety: document.getElementById('plan-safety'),
     resultsContainer: document.getElementById('results-container'),
     resultsList: document.getElementById('results-list'),
@@ -445,10 +457,25 @@
   /* ----------------------------- scan / plan ----------------------------- */
 
   async function runScan() {
-    if (state.scanning || state.filling) return
+    if (state.scanning || state.filling || state.diagnosing) return
+
+    // Scan uses the paired workspace, so fail fast with the pairing surface
+    // instead of starting a tool request that can only return 401.
+    await checkConnection(false)
+    if (!state.connected) {
+      const error = 'Not paired yet — paste a pairing code first.'
+      setPetState('warning', error)
+      logActivity('warning', error)
+      renderPlan(null)
+      updateActionButtons()
+      return
+    }
+
     state.scanning = true
     state.plan = null
     state.values = {}
+    state.valuesError = null
+    state.profileFound = undefined
     state.missing = []
     updateActionButtons()
     renderMissingSection()
@@ -499,6 +526,9 @@
       if (valuesResponse && valuesResponse.ok) {
         state.values = valuesResponse.values || {}
         state.missing = Array.isArray(valuesResponse.missing) ? valuesResponse.missing : []
+        state.profileFound = typeof valuesResponse.profileFound === 'boolean' ? valuesResponse.profileFound : undefined
+      } else {
+        state.valuesError = valuesResponse && valuesResponse.error || 'Could not load saved values from your Student Vault.'
       }
     }
     renderMissingSection()
@@ -532,10 +562,11 @@
     if (els.planContainer) els.planContainer.hidden = false
 
     const counts = plan.counts || {}
+    const readyCount = FieldReview ? FieldReview.readyIndices(plan, state.values).length : 0
     if (els.planSummary) {
       els.planSummary.innerHTML =
         summaryChip(`${counts.detected || 0} fields`, 'default') +
-        summaryChip(`${counts.mapped || 0} ready`, 'ready') +
+        summaryChip(`${readyCount} READY`, 'ready') +
         summaryChip(`${counts.ambiguous || 0} needs you`, 'needs-you') +
         summaryChip(`${counts.unsafe || 0} not supported`, 'not-supported')
     }
@@ -545,20 +576,19 @@
         .map(item => {
           const status = displayStatus(item)
           const style = status.replace(/_/g, '-')
-          const checkbox =
-            item.status === 'mapped' && !item.needsReview
-              ? '<label class="sp-plan-check"><input type="checkbox" class="sp-approve-check" data-index="' +
-                item.index +
-                '" checked></label>'
-              : item.status === 'mapped' && item.needsReview
-                ? '<label class="sp-plan-check"><input type="checkbox" class="sp-approve-check" data-index="' +
-                  item.index +
-                  '"></label>'
-                : '<span class="sp-plan-check"><input type="checkbox" disabled></span>'
-          const valueText =
-            item.status === 'mapped' && item.canonical && state.values[item.canonical] != null
-              ? 'Will fill: ' + escapeText(String(state.values[item.canonical]))
-              : escapeText(explanationFor(item))
+          const ready = FieldReview && FieldReview.isReady(item, state.values)
+          const why = FieldReview
+            ? FieldReview.readinessReason(item, state.values, state.valuesError)
+            : (item.reason || 'Field readiness could not be determined.')
+          const checkbox = ready
+            ? '<label class="sp-plan-check" aria-label="Approve this field"><input type="checkbox" class="sp-approve-check" data-index="' + item.index + '" title="' + escapeText(why) + '"></label>'
+            : '<span class="sp-plan-check"><input type="checkbox" disabled aria-label="' + escapeText(why) + '" title="' + escapeText(why) + '"></span>'
+          const value = item.status === 'mapped' && item.canonical ? state.values[item.canonical] : null
+          const valuePreview = value != null && FieldReview
+            ? '<div class="sp-plan-value">Saved value: ' + escapeText(FieldReview.previewValue(item.canonical, value)) + '</div>'
+            : item.status === 'mapped' && item.canonical
+              ? '<div class="sp-plan-value">No saved value for ' + escapeText(fieldNameFor(item.canonical)) + ' in your Student Vault.</div>'
+              : ''
           const sourceMeta =
             item.status === 'mapped' && item.source
               ? '<span class="sp-plan-source ' + sourceTone(item.source) + '">' + escapeText(sourceLabel(item.source)) + '</span>' +
@@ -581,7 +611,9 @@
             '<div class="sp-plan-mapping">' +
             (item.status === 'mapped' && item.canonical
               ? '→ ' + escapeText(fieldNameFor(item.canonical)) + sourceMeta + (item.needsReview ? ' — review before approving' : '')
-              : valueText) +
+              : escapeText(explanationFor(item))) +
+            valuePreview +
+            '<div class="sp-plan-explanation">' + escapeText(why) + '</div>' +
             '</div>' +
             warnings +
             '</div>' +
@@ -595,6 +627,18 @@
         })
         .join('')
     }
+
+    if (els.planNoReady) {
+      const mapped = plan.items.filter(item => item.status === 'mapped')
+      const missing = mapped.some(item => !FieldReview || !FieldReview.hasSavedValue(state.values[item.canonical]))
+      els.planNoReady.hidden = readyCount > 0
+      els.planNoReady.textContent = readyCount > 0 ? '' : state.valuesError
+        ? 'Could not check Student Vault values. ' + state.valuesError
+        : missing
+          ? 'No fields are ready because matching saved values were not found in your Student Vault.'
+          : 'No fields are ready. Mappings need review or the detected fields are not supported for safe autofill.'
+    }
+    updateSelectionControls()
   }
 
   function sourceLabel(source) {
@@ -628,7 +672,8 @@
     if (item.status === 'unsafe') return 'NOT_SUPPORTED'
     if (item.status === 'unmapped') return 'NOT_SUPPORTED'
     if (item.status === 'ambiguous' || item.status === 'manual') return 'NEEDS_YOU'
-    if (item.needsReview) return 'CONFLICT_DETECTED'
+    if (item.status === 'mapped' && (!FieldReview || !FieldReview.hasSavedValue(state.values[item.canonical]))) return 'MISSING_VALUE'
+    if (!FieldReview || !FieldReview.isReady(item, state.values)) return 'NEEDS_REVIEW'
     return 'READY'
   }
 
@@ -651,13 +696,59 @@
   function getApprovedItems() {
     if (!state.plan || !els.planList) return []
     const checked = els.planList.querySelectorAll('.sp-approve-check:checked')
-    const approved = []
-    checked.forEach(box => {
-      const index = Number(box.dataset.index)
-      const item = state.plan.items.find(i => i.index === index)
-      if (item && item.canonical) approved.push({ index, canonical: item.canonical, item })
+    const selected = Array.from(checked, box => Number(box.dataset.index))
+    return FieldReview ? FieldReview.approvedItems(state.plan, state.values, selected) : []
+  }
+
+  function updateSelectionControls() {
+    const readyCount = FieldReview && state.plan ? FieldReview.readyIndices(state.plan, state.values).length : 0
+    const approvedCount = getApprovedItems().length
+    if (els.selectionStatus) {
+      els.selectionStatus.textContent = approvedCount > 0
+        ? approvedCount + ' field' + (approvedCount === 1 ? '' : 's') + ' approved.'
+        : readyCount > 0 ? readyCount + ' READY field' + (readyCount === 1 ? '' : 's') + ' available. Select fields to approve them.' : 'No fields selected.'
+    }
+    if (els.selectAllReadyBtn) els.selectAllReadyBtn.disabled = readyCount === 0 || state.scanning || state.filling || state.diagnosing
+    if (els.clearSelectionsBtn) els.clearSelectionsBtn.disabled = approvedCount === 0 || state.scanning || state.filling || state.diagnosing
+    if (els.fillBtn) els.fillBtn.disabled = !state.plan || approvedCount === 0 || state.scanning || state.filling || state.diagnosing
+    if (els.diagnoseBtn) els.diagnoseBtn.disabled = !state.plan || state.scanning || state.filling || state.diagnosing
+  }
+
+  function setReadySelection(select) {
+    if (!els.planList || !FieldReview) return
+    const indices = new Set(select ? FieldReview.selectAllReady(state.plan, state.values) : FieldReview.clearSelections())
+    els.planList.querySelectorAll('.sp-approve-check').forEach(box => {
+      box.checked = indices.has(Number(box.dataset.index))
     })
-    return approved
+    updateSelectionControls()
+  }
+
+  /**
+   * Read-only diagnosis. It asks the background to authenticate the paired
+   * session, check Vault values and locate reviewed controls. It never creates
+   * an approval, reserves a credit, writes a field, or dispatches events.
+   */
+  async function runDiagnostics() {
+    if (!state.plan || state.scanning || state.filling || state.diagnosing) return
+    state.diagnosing = true
+    updateActionButtons()
+    setPetState('reviewing', 'Running read-only autofill diagnosis — no fields will be filled.')
+    logActivity('info', 'Read-only autofill diagnosis started.')
+    try {
+      const response = await sendRuntime({ type: 'DIAGNOSE' })
+      if (!response || !response.ok) {
+        const error = (response && response.error) || 'Read-only diagnosis failed.'
+        setPetState('error', error)
+        logActivity('error', error)
+        return
+      }
+      renderDiagnostics(Array.isArray(response.diagnostics) ? response.diagnostics : [])
+      setPetState('reviewing', 'Diagnosis complete. Nothing was filled and no credit was used.')
+      logActivity('success', 'Read-only autofill diagnosis completed without filling fields.')
+    } finally {
+      state.diagnosing = false
+      updateActionButtons()
+    }
   }
 
   async function runFill() {
@@ -722,10 +813,18 @@
       summary += ' The verified fill is complete, but the credit finalization request failed: ' + response.creditFinalizationError + '. Do not repeat the fill.'
     }
     const needsAttention = unverified > 0 || response.creditFinalizationPending || !!response.creditFinalizationError
+    setReadySelection(false)
     setPetState(needsAttention ? 'warning' : 'success', summary)
     logActivity(needsAttention ? 'warning' : 'success', `Filled ${response.filled} field(s); ${unverified} unverified.` + (response.creditFinalizationPending ? ' Credit finalization pending.' : response.creditFinalizationError ? ' Credit finalization failed.' : ''))
     renderResults(response.results)
     if (els.resultsContainer) els.resultsContainer.hidden = false
+  }
+
+  function renderDiagnostics(reports) {
+    if (!els.diagnosticContainer || !els.diagnosticOutput || !AutofillDiagnostics) return
+    const text = AutofillDiagnostics.formatReports(reports, fieldNameFor)
+    els.diagnosticOutput.textContent = text || 'No diagnostic stages were returned. Inspect the page and select a mapped field before diagnosing.'
+    els.diagnosticContainer.hidden = false
   }
 
   function renderResults(results) {
@@ -765,6 +864,7 @@
     state.plan = null
     state.planTabId = null
     state.values = {}
+    state.valuesError = null
     state.missing = []
     renderPlan(null)
     renderMissingSection()
@@ -781,9 +881,9 @@
   }
 
   function updateActionButtons() {
-    if (els.scanBtn) els.scanBtn.disabled = state.scanning || state.filling
-    if (els.fillBtn) els.fillBtn.disabled = !state.plan || state.scanning || state.filling
-    if (els.clearBtn) els.clearBtn.disabled = !state.plan || state.scanning || state.filling
+    if (els.scanBtn) els.scanBtn.disabled = state.scanning || state.filling || state.diagnosing
+    if (els.clearBtn) els.clearBtn.disabled = !state.plan || state.scanning || state.filling || state.diagnosing
+    updateSelectionControls()
   }
 
   /* ----------------------------- missing profile info ----------------------------- */
@@ -811,7 +911,17 @@
   async function loadReadiness() {
     if (!els.readinessContainer) return
     els.readinessContainer.innerHTML = '<p class="sp-hint">Loading readiness…</p>'
-    const response = await sendRuntime({ type: 'READINESS_SUMMARY' })
+    let timeoutId
+    const response = await Promise.race([
+      sendRuntime({ type: 'READINESS_SUMMARY' }),
+      new Promise(resolve => {
+        timeoutId = window.setTimeout(() => resolve({
+          ok: false,
+          code: 'READINESS_TIMEOUT',
+          error: 'Timed out waiting for the extension background service worker. Reload Formlee Apply Agent and retry.',
+        }), 12_000)
+      }),
+    ]).finally(() => window.clearTimeout(timeoutId))
     if (!response || !response.ok) {
       els.readinessContainer.innerHTML =
         '<p class="sp-hint">Could not load readiness. ' + escapeText((response && response.error) || '') + '</p>'
@@ -1400,6 +1510,10 @@
     }
     if (els.scanBtn) els.scanBtn.addEventListener('click', runScan)
     if (els.fillBtn) els.fillBtn.addEventListener('click', runFill)
+    if (els.diagnoseBtn) els.diagnoseBtn.addEventListener('click', runDiagnostics)
+    if (els.selectAllReadyBtn) els.selectAllReadyBtn.addEventListener('click', () => setReadySelection(true))
+    if (els.clearSelectionsBtn) els.clearSelectionsBtn.addEventListener('click', () => setReadySelection(false))
+    if (els.planList) els.planList.addEventListener('change', updateSelectionControls)
     if (els.clearBtn) els.clearBtn.addEventListener('click', () => clearPlan(null, false))
     if (els.chatSend) els.chatSend.addEventListener('click', sendChat)
     if (els.chatInput) {

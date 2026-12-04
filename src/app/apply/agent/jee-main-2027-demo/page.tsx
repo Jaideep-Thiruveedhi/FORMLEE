@@ -36,8 +36,8 @@ export default function JeeMainPersonalFixturePage() {
           <h1 className='text-2xl font-bold text-slate-900 mt-1'>Personal Details</h1>
           <p className='text-xs text-slate-500 mt-1'>
             Fixture page 1 of 2. Scan it with the Formlee extension, review the plan, approve fields, then inspect the
-            result. The adapter must leave confirmation fields, parents, nationality, address, CAPTCHA, uploads and the
-            declaration alone.
+            result. The adapter must leave confirmation fields, nationality, eligibility state, address components,
+            CAPTCHA, uploads and the declaration alone; only explicit saved parent and address values are mapped.
           </p>
           <nav className='mt-3 flex flex-wrap gap-2 text-xs font-semibold'>
             <span className='px-3 py-1.5 rounded-lg bg-sky-700 text-white'>Personal Details</span>
@@ -99,6 +99,13 @@ export default function JeeMainPersonalFixturePage() {
             </div>
           </fieldset>
 
+          <div>
+            <label htmlFor='fixture-native-dob' className='block text-xs font-semibold text-slate-700'>
+              Date of Birth (native date control)
+            </label>
+            <input id='fixture-native-dob' name='nativeDob' type='date' className='mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm' />
+          </div>
+
           <div className='grid gap-4 sm:grid-cols-2'>
             <div>
               <label htmlFor='fixture-gender' className='block text-xs font-semibold text-slate-700'>Gender</label>
@@ -109,6 +116,17 @@ export default function JeeMainPersonalFixturePage() {
                 <option value='T'>Transgender</option>
               </select>
             </div>
+            <fieldset className='rounded-xl border border-slate-200 p-3'>
+              <legend className='px-1 text-xs font-semibold text-slate-700'>Gender</legend>
+              <label className='flex items-center gap-2 text-sm text-slate-700'>
+                <input id='fixture-gender-radio-m' name='genderRadio' type='radio' value='M' />
+                Male
+              </label>
+              <label className='mt-1 flex items-center gap-2 text-sm text-slate-700'>
+                <input id='fixture-gender-radio-f' name='genderRadio' type='radio' value='F' />
+                Female
+              </label>
+            </fieldset>
             <div>
               <label htmlFor='fixture-category' className='block text-xs font-semibold text-slate-700'>Category</label>
               <select id='fixture-category' name='category' className='mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm'>
@@ -162,12 +180,28 @@ export default function JeeMainPersonalFixturePage() {
               <input id='fixture-alt-contact' name='alternateContact' type='tel' autoComplete='off' className='mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm' />
             </div>
             <div>
-              <label htmlFor='fixture-father-name' className='block text-xs font-semibold text-slate-700'>Father/Guardian Name</label>
+              <label htmlFor='fixture-father-name' className='block text-xs font-semibold text-slate-700'>
+                पिता / अभिभावक का नाम (Father / Guardian Name)
+              </label>
               <input id='fixture-father-name' name='fatherName' type='text' autoComplete='off' className='mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm' />
             </div>
             <div>
-              <label htmlFor='fixture-mother-name' className='block text-xs font-semibold text-slate-700'>Mother/Guardian Name</label>
+              <label htmlFor='fixture-mother-name' className='block text-xs font-semibold text-slate-700'>
+                माता / अभिभावक का नाम (Mother / Guardian Name)
+              </label>
               <input id='fixture-mother-name' name='motherName' type='text' autoComplete='off' className='mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm' />
+            </div>
+            <div>
+              <label htmlFor='fixture-permanent-address' className='block text-xs font-semibold text-slate-700'>
+                स्थायी पता (Permanent Address)
+              </label>
+              <textarea id='fixture-permanent-address' name='permanentAddress' rows={2} autoComplete='off' className='mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm' />
+            </div>
+            <div>
+              <label htmlFor='fixture-correspondence-address' className='block text-xs font-semibold text-slate-700'>
+                वर्तमान पता (Correspondence Address)
+              </label>
+              <textarea id='fixture-correspondence-address' name='correspondenceAddress' rows={2} autoComplete='off' className='mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm' />
             </div>
             <div>
               <label htmlFor='fixture-state-eligibility' className='block text-xs font-semibold text-slate-700'>

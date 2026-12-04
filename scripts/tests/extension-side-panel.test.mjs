@@ -43,7 +43,7 @@ test('manifest registers the side panel as the primary surface', () => {
 
 test('content scripts load the shared vocabulary before the pet', () => {
   const js = manifest.content_scripts[0].js
-  for (const required of ['shared/agent-core.js', 'shared/agent-ui.js', 'shared/pet-core.js', 'content/pet.js']) {
+  for (const required of ['shared/agent-core.js', 'shared/field-labels.js', 'shared/agent-ui.js', 'shared/pet-core.js', 'content/pet.js']) {
     assert.ok(js.includes(required), `${required} must be registered`)
   }
   assert.ok(js.indexOf('shared/agent-ui.js') < js.indexOf('content/pet.js'))
@@ -161,6 +161,10 @@ test('panel HTML carries pairing, honesty and missing-info surfaces', () => {
   assert.ok(sidepanelHtml.includes('shared/formlee-config.js'))
   assert.ok(sidepanelHtml.includes('shared/agent-ui.js'))
   assert.ok(sidepanelHtml.includes('shared/pet-core.js'))
+  assert.ok(sidepanelHtml.includes('shared/field-review.js'))
+  assert.ok(sidepanelHtml.includes('shared/autofill-diagnostics.js'))
+  assert.ok(sidepanelHtml.indexOf('shared/autofill-diagnostics.js') < sidepanelHtml.indexOf('sidepanel.js'))
+  assert.ok(sidepanelHtml.includes('id="diagnose-btn"'))
 })
 
 test('panel supports the full workflow through the background router only', () => {
@@ -224,6 +228,10 @@ test('config exposes configuration only, never credentials', () => {
 test('UI vocabulary maps vault canonicals to human names', () => {
   assert.equal(FormleeAgentUI.fieldName('fullName'), 'Full name')
   assert.equal(FormleeAgentUI.fieldName('class10SchoolName'), 'Class 10 school')
+  assert.equal(FormleeAgentUI.fieldName('motherName'), "Mother's name")
+  assert.equal(FormleeAgentUI.fieldName('fatherName'), "Father's name")
+  assert.equal(FormleeAgentUI.fieldName('permanentDistrict'), 'Permanent district')
+  assert.equal(FormleeAgentUI.fieldName('currentDistrict'), 'Current district')
   assert.equal(FormleeAgentUI.fieldName('somethingNew'), 'somethingNew')
 })
 
